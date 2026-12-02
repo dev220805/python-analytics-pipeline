@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Analytics Dashboard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap" rel="stylesheet">
+  <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+  <script src="https://unpkg.com/recharts/umd/Recharts.min.js"></script>
+  <style>
+    body { font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 0; background:#0b1020; color:#e8ecf1; }
+    header { padding:16px 24px; border-bottom:1px solid #1e2640; display:flex; align-items:center; justify-content:space-between; }
+    .container { padding: 24px; max-width: 1200px; margin:auto; }
+    .card { background:#0f162e; border:1px solid #1e2640; border-radius: 12px; padding:16px; margin-bottom:16px; }
+    input, select, button { background:#0b1020; color:#e8ecf1; border:1px solid #2a355a; padding:8px 10px; border-radius:8px; }
+    button { cursor:pointer; background:#1d4ed8; border-color:#1d4ed8; }
+    button.secondary{ background:#0b1020; border-color:#2a355a; }
+    .grid { display:grid; grid-template-columns: repeat(12,1fr); gap:16px; }
+    .col-4{ grid-column: span 4; }
+    .col-8{ grid-column: span 8; }
+    .col-12{ grid-column: span 12; }
+    .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap}
+    .pill { font-size:12px; padding:4px 8px; background:#162042; border:1px solid #283566; border-radius:999px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h3>Analytics Dashboard</h3>
+    <div class="row">
+      <input id="apiBase" placeholder="API base (http://localhost:8000)" style="width:260px"/>
+      <select id="gran">
+        <option value="D">Jour</option>
+        <option value="W">Semaine</option>
+        <option value="M">Mois</option>
+      </select>
+      <select id="datasetId" style="width:220px"><option value="">Tous datasets</option></select>
+      <input id="dateStart" type="date"/>
+      <input id="dateEnd" type="date"/>
+      <input id="category" list="categoryList" placeholder="category (optionnel)" style="width:220px"/>
+      <datalist id="categoryList"></datalist>
+      <button id="btnRefresh">Rafraîchir</button>
+    </div>
+  </header>
+
+  <div class="container">
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <div class="row">
+          <span class="pill" id="total">Total: -</span>
+          <span class="pill" id="avg">Moyenne: -</span>
+          <span class="pill" id="min">Min: -</span>
+          <span class="pill" id="max">Max: -</span>
+        </div>
+        <div class="row">
+          <input type="file" id="csvFile" accept=".csv"/>
+          <input id="datasetName" placeholder="Nom dataset"/>
+          <button id="btnUpload">Importer CSV</button>
+          <button id="btnLoadSample" class="secondary">Charger sample.csv</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card col-8">
+        <h4>Séries temporelles</h4>
+        <div id="timeseries" style="height:360px"></div>
+      </div>
+      <div class="card col-4">
+        <h4>Par catégorie</h4>
+        <div id="bycat" style="height:360px"></div>
+      </div>
+      <div class="card col-12">
+        <h4>Log</h4>
+        <pre id="log" style="white-space:pre-wrap"></pre>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const e = React.createElement;
+    const { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar } = Recharts;
+
+    const elTs = document.getElementById('timeseries');
+    const elCat = document.getElementById('bycat');
+    const log = (msg)=> {
+      const el = document.getElementById('log');
+      el.textContent += `\n${new Date().toISOString()} - ${msg}`;
+    }
+
+    const apiBaseInput = document.getElementById('apiBase');
+    apiBaseInput.value = localStorage.getItem('apiBase') || 'http://localhost:8000';
+    apiBaseInput.onchange = ()=> localStorage.setItem('apiBase', apiBaseInput.value);
+
+    function buildQuery(){
+      const p = new URLSearchParams();
+      const dsid = document.getElementById('datasetId').value.trim();
+      const ds = document.getElementById('dateStart').value;
+      const de = document.getElementById('dateEnd').value;
+      const cat = document.getElementById('category').value.trim();
+      if(dsid) p.set('dataset_id', dsid);
+      if(ds) p.set('date_start', ds);
+      if(de) p.set('date_end', de);
+      if(cat) p.set('category', cat);
+      return p.toString();
+    }
+
+    async function loadSummary(){
+      const base = apiBaseInput.value;
+      const q = buildQuery();
+      const res = await fetch(`${base}/metrics/summary${q?`?${q}`:''}`);
+      const data = await res.json();
+      document.getElementById('total').textContent = `Total: ${data.total}`;
+      document.getElementById('avg').textContent = `Moyenne: ${data.avg?.toFixed?.(2) ?? '-'}`;
+      document.getElementById('min').textContent = `Min: ${data.min ?? '-'}`;
+      document.getElementById('max').textContent = `Max: ${data.max ?? '-'}`;
+    }
+
+    async function loadTimeseries(){
+      const base = apiBaseInput.value; const gran = document.getElementById('gran').value; const q = buildQuery();
+      const sep = q? '&' : '';
+      const res = await fetch(`${base}/metrics/timeseries?granularity=${gran}${sep}${q}`);
+      const data = await res.json();
+      const Comp = ()=> e(ResponsiveContainer,{width:'100%',height:320},
+        e(LineChart,{data},
+          e(CartesianGrid,{strokeDasharray:'3 3'}),
+          e(XAxis,{dataKey:'bucket'}),
+          e(YAxis,{}),
+          e(Tooltip,{}),
+          e(Line,{type:'monotone', dataKey:'avg', stroke:'#60a5fa'}),
+          e(Line,{type:'monotone', dataKey:'sum', stroke:'#34d399'})
+        )
+      );
+      ReactDOM.render(e(Comp), elTs);
+    }
+
+    async function loadByCategory(){
+      const base = apiBaseInput.value; const q = buildQuery();
+      const res = await fetch(`${base}/metrics/by_category${q?`?${q}`:''}`);
+      const data = await res.json();
+      const Comp = ()=> e(ResponsiveContainer,{width:'100%',height:320},
+        e(BarChart,{data},
+          e(CartesianGrid,{strokeDasharray:'3 3'}),
+          e(XAxis,{dataKey:'category'}),
+          e(YAxis,{}),
+          e(Tooltip,{}),
+          e(Bar,{dataKey:'sum', fill:'#a78bfa'})
+        )
+      );
+      ReactDOM.render(e(Comp), elCat);
+    }
+
+    async function loadDatasets(){
+      const base = apiBaseInput.value;
+      const sel = document.getElementById('datasetId');
+      const current = sel.value;
+      try{
+        const res = await fetch(`${base}/data/datasets`);
+        const items = await res.json();
+        // reset options, keep first default
+        sel.innerHTML = '<option value="">Tous datasets</option>';
+        for(const d of items){
+          const opt = document.createElement('option');
+          opt.value = String(d.id);
+          opt.textContent = `${d.id} — ${d.name} (${d.rows})`;
+          sel.appendChild(opt);
+        }
+        // restore previous selection if exists
+        if([...sel.options].some(o=>o.value===current)) sel.value = current;
+      }catch(e){ /* ignore */ }
+    }
+
+    async function loadCategoriesList(){
+      const base = apiBaseInput.value;
+      const list = document.getElementById('categoryList');
+      const q = new URLSearchParams();
+      const dsid = document.getElementById('datasetId').value.trim();
+      const ds = document.getElementById('dateStart').value;
+      const de = document.getElementById('dateEnd').value;
+      if(dsid) q.set('dataset_id', dsid);
+      if(ds) q.set('date_start', ds);
+      if(de) q.set('date_end', de);
+      try{
+        const res = await fetch(`${base}/data/categories${q.toString()?`?${q}`:''}`);
+        const cats = await res.json();
+        list.innerHTML = '';
+        cats.forEach(c=>{
+          const o = document.createElement('option');
+          o.value = c;
+          list.appendChild(o);
+        })
+      }catch(e){ /* ignore */ }
+    }
+
+    async function refresh(){
+      await Promise.all([
+        loadDatasets(),
+        loadSummary(),
+        loadTimeseries(),
+        loadByCategory(),
+        loadCategoriesList()
+      ]);
+    }
+
+    document.getElementById('btnRefresh').onclick = refresh;
+    document.getElementById('gran').onchange = refresh;
+    document.getElementById('datasetId').onchange = refresh;
+    document.getElementById('dateStart').onchange = refresh;
+    document.getElementById('dateEnd').onchange = refresh;
+    document.getElementById('category').onchange = refresh;
+
+    document.getElementById('btnUpload').onclick = async ()=>{
+      const base = apiBaseInput.value;
+      const f = document.getElementById('csvFile').files[0];
+      const name = document.getElementById('datasetName').value || `dataset_${Date.now()}`;
+      if(!f){ return alert('Sélectionnez un CSV'); }
+      const fd = new FormData(); fd.append('file', f);
+      const res = await fetch(`${base}/ingest/csv?name=${encodeURIComponent(name)}`, { method:'POST', body: fd });
+      const data = await res.json();
+      log(`Import terminé: ${JSON.stringify(data)}`);
+      refresh();
+    }
+
+    document.getElementById('btnLoadSample').onclick = async ()=>{
+      try{
+        const base = apiBaseInput.value;
+        // Tentative d’upload auto du sample si servi localement via chemin relatif
+        // En file:// on ne peut pas lire directement; on va simuler en ouvrant file picker si échec.
+        const resp = await fetch('../data/sample.csv');
+        if(!resp.ok){ throw new Error('sample inaccessible'); }
+        const text = await resp.text();
+        const blob = new Blob([text], {type:'text/csv'});
+        const fd = new FormData();
+        const name = document.getElementById('datasetName').value || `sample_${Date.now()}`;
+        fd.append('file', new File([blob], 'sample.csv', {type:'text/csv'}));
+        const res = await fetch(`${base}/ingest/csv?name=${encodeURIComponent(name)}`, { method:'POST', body: fd });
+        const data = await res.json();
+        log(`Sample import: ${JSON.stringify(data)}`);
+        refresh();
+      }catch(err){
+        alert('Impossible de charger sample.csv automatiquement. Sélectionnez-le avec le bouton Importer CSV.');
+      }
+    }
+
+    function connectWS(){
+      try{
+        const base = apiBaseInput.value.replace('http','ws');
+        const ws = new WebSocket(`${base}/ws/metrics`);
+        ws.onmessage = (ev)=>{ log(`WS: ${ev.data}`); refresh(); }
+        ws.onopen = ()=> log('WebSocket connecté');
+        ws.onclose = ()=> log('WebSocket fermé');
+      }catch(e){ console.error(e); }
+    }
+
+    refresh();
+    connectWS();
+  </script>
+</body>
+</html>
